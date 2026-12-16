@@ -13,6 +13,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -23,19 +24,27 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-// Holds app state as StateFlows and talks directly to the Room DAO
+// Keep screen data in one place and talk directly to the note DAO.
 class MainViewModel(application: Application) : AndroidViewModel(application) {
+    // Use the application context because the ViewModel can outlive an activity.
     private val appContext = application.applicationContext
-    private val noteDao = AppDatabase.getDatabase(appContext).studyNoteDao()
-    private val prefs = appContext.getSharedPreferences("lecture_notes_settings", Context.MODE_PRIVATE)
+    private val database = AppDatabase.getDatabase(appContext)
+    private val noteDao = database.studyNoteDao()
 
+    // Share these settings with the cleanup worker.
+    private val preferences = appContext.getSharedPreferences(
+        "lecture_notes_settings",
+        Context.MODE_PRIVATE
+    )
+
+    // Room updates this list when notes change.
     val notes: StateFlow<List<StudyNote>> = noteDao.getAllNotes().stateIn(
         scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5000),
+        started = SharingStarted.WhileSubscribed(5_000),
         initialValue = emptyList()
     )
 
-    // Search and form values stay here so opening the camera doesn't wipe them
+    // Keep the search and form text when changing screens or rotating the phone.
     private val _searchText = MutableStateFlow("")
     val searchText: StateFlow<String> = _searchText.asStateFlow()
 
@@ -63,27 +72,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _message = MutableStateFlow("")
     val message: StateFlow<String> = _message.asStateFlow()
 
-    // Saved settings
-    private val _darkMode = MutableStateFlow(prefs.getBoolean("dark_mode", false))
+    private val _darkMode = MutableStateFlow(preferences.getBoolean("dark_mode", false))
     val darkMode: StateFlow<Boolean> = _darkMode.asStateFlow()
 
-    private val _lastCleanupDate = MutableStateFlow(prefs.getString("last_cleanup_date", "") ?: "")
+    private val _lastCleanupDate =
+        MutableStateFlow(preferences.getString("last_cleanup_date", "") ?: "")
     val lastCleanupDate: StateFlow<String> = _lastCleanupDate.asStateFlow()
 
-    private val _lastCleanupCount = MutableStateFlow(prefs.getInt("last_cleanup_count", 0))
+    private val _lastCleanupCount = MutableStateFlow(preferences.getInt("last_cleanup_count", 0))
     val lastCleanupCount: StateFlow<Int> = _lastCleanupCount.asStateFlow()
 
-    // Refresh cleanup stats when CleanupWorker finishes
-    private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+    // Update the settings screen when the worker saves a cleanup result.
+    private val settingsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == "last_cleanup_date") {
-            _lastCleanupDate.value = prefs.getString("last_cleanup_date", "") ?: ""
-        } else if (key == "last_cleanup_count") {
-            _lastCleanupCount.value = prefs.getInt("last_cleanup_count", 0)
+            _lastCleanupDate.value = preferences.getString("last_cleanup_date", "") ?: ""
+        }
+        if (key == "last_cleanup_count") {
+            _lastCleanupCount.value = preferences.getInt("last_cleanup_count", 0)
         }
     }
 
     init {
-        prefs.registerOnSharedPreferenceChangeListener(prefsListener)
+        // Keep listening for as long as this ViewModel exists.
+        preferences.registerOnSharedPreferenceChangeListener(settingsListener)
     }
 
     fun updateSearchText(text: String) {
@@ -105,191 +116,196 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun appendTranscript(newText: String) {
         val clean = newText.trim()
         if (clean.isEmpty()) return
-
         val current = _transcript.value
         _transcript.value = if (current.isBlank()) clean else "$current\n$clean"
     }
 
-    // Load the note into the form once; skip if we are returning from the camera
+    // Load a form once so returning from the camera does not erase its contents.
     fun openForm(noteId: Int) {
         if (formIsOpen && formNoteId == noteId) return
-        if (_isWorking.value) return
-
-        _isWorking.value = true
-        _message.value = ""
-        viewModelScope.launch {
-            try {
-                AppDatabase.photoMutex.withLock {
-                    if (noteId == 0) {
-                        _noteTitle.value = ""
-                        _courseTag.value = ""
-                        _transcript.value = ""
-                        _photoPath.value = ""
-                    } else {
-                        val note = noteDao.getNoteById(noteId)
-                        if (note == null) {
-                            _message.value = "This note no longer exists."
-                            return@withLock
-                        }
-                        _noteTitle.value = note.title
-                        _courseTag.value = note.courseTag
-                        _transcript.value = note.transcript
-                        _photoPath.value = note.imageUri
-                    }
-                    saveDraftPath(_photoPath.value)
-                    formNoteId = noteId
-                    formIsOpen = true
+        runTask("Could not open this note.") {
+            AppDatabase.photoMutex.withLock {
+                val note = if (noteId == 0) null else noteDao.getNoteById(noteId)
+                if (noteId != 0 && note == null) {
+                    _message.value = "This note no longer exists."
+                    return@withLock
                 }
-            } catch (_: Exception) {
-                _message.value = "Could not open this note."
-            } finally {
-                _isWorking.value = false
+
+                _noteTitle.value = note?.title.orEmpty()
+                _courseTag.value = note?.courseTag.orEmpty()
+                _transcript.value = note?.transcript.orEmpty()
+                _photoPath.value = note?.imageUri.orEmpty()
+                saveDraftPhotoPath(_photoPath.value)
+                formNoteId = noteId
+                formIsOpen = true
             }
         }
     }
 
-    suspend fun setDraftPhotoPath(newPath: String) {
+    // Save the draft path while holding the same lock as the cleanup worker.
+    suspend fun setDraftPhotoPath(newPhotoPath: String) {
         AppDatabase.photoMutex.withLock {
-            saveDraftPath(newPath)
-            _photoPath.value = newPath
+            saveDraftPhotoPath(newPhotoPath)
+            _photoPath.value = newPhotoPath
         }
     }
 
-    private fun saveDraftPath(path: String) {
-        prefs.edit().putString("draft_photo_path", path).apply()
+    // SharedPreferences changes are visible in memory before apply returns.
+    private fun saveDraftPhotoPath(newPhotoPath: String) {
+        val editor = preferences.edit()
+        editor.putString("draft_photo_path", newPhotoPath)
+        editor.apply()
     }
 
+    // Save the form, then tell the screen when it can leave.
     fun saveNote(onSaved: () -> Unit) {
-        if (_isWorking.value || !formIsOpen) return
+        if (!formIsOpen) return
         if (_noteTitle.value.isBlank()) {
             _message.value = "Please enter a title."
             return
         }
 
-        val format = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
-        format.timeZone = TimeZone.getTimeZone("UTC")
-
+        // Make one note from the current form values.
+        val dateFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
+        dateFormat.timeZone = TimeZone.getTimeZone("UTC")
+        val updatedAt = dateFormat.format(Date())
         val note = StudyNote(
             id = formNoteId,
             title = _noteTitle.value.trim(),
             transcript = _transcript.value,
             courseTag = _courseTag.value.trim(),
             imageUri = _photoPath.value,
-            updatedAt = format.format(Date())
+            updatedAt = updatedAt
         )
 
-        _isWorking.value = true
-        _message.value = ""
-        viewModelScope.launch {
-            try {
-                AppDatabase.photoMutex.withLock {
-                    if (note.id == 0) {
-                        noteDao.insert(note)
-                    } else {
-                        noteDao.update(note)
-                    }
-                    saveDraftPath("")
-                    formIsOpen = false
+        runTask("Could not save this note. Please try again.") {
+            AppDatabase.photoMutex.withLock {
+                if (note.id == 0) {
+                    noteDao.insert(note)
+                } else {
+                    checkNotNull(noteDao.getNoteById(note.id)) { "Note does not exist" }
+                    noteDao.update(note)
                 }
-                onSaved()
-            } catch (_: Exception) {
-                _message.value = "Could not save this note. Please try again."
-            } finally {
-                _isWorking.value = false
+                saveDraftPhotoPath("")
+                formIsOpen = false
             }
+            onSaved()
         }
     }
 
+    // Release the draft photo when the user cancels the form.
     fun cancelForm(onCancelled: () -> Unit) {
-        if (_isWorking.value) return
-        _isWorking.value = true
-        viewModelScope.launch {
-            try {
-                AppDatabase.photoMutex.withLock {
-                    saveDraftPath("")
-                    formIsOpen = false
-                }
-                onCancelled()
-            } finally {
-                _isWorking.value = false
+        runTask("Could not cancel this note.") {
+            AppDatabase.photoMutex.withLock {
+                saveDraftPhotoPath("")
+                formIsOpen = false
             }
+            onCancelled()
         }
     }
 
+    // Load a note for the detail screen.
     fun loadNote(noteId: Int) {
         _selectedNote.value = null
         _message.value = ""
         viewModelScope.launch {
             try {
-                val loaded = noteDao.getNoteById(noteId)
-                _selectedNote.value = loaded
-                if (loaded == null) {
+                _selectedNote.value = noteDao.getNoteById(noteId)
+                if (_selectedNote.value == null) {
                     _message.value = "This note no longer exists."
                 }
-            } catch (_: Exception) {
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
                 _message.value = "Could not open this note."
             }
         }
     }
 
+    // Delete the note first, then delete its photo if nothing else uses it.
     fun deleteNote(noteId: Int, onDeleted: () -> Unit) {
+        runTask("Could not delete this note. Please try again.") {
+            AppDatabase.photoMutex.withLock {
+                noteDao.getNoteById(noteId)?.let { note ->
+                    noteDao.delete(note)
+                    try {
+                        deleteUnusedPhoto(note.imageUri)
+                    } catch (exception: CancellationException) {
+                        throw exception
+                    } catch (_: Exception) {
+                        _message.value = "The note was deleted, but its photo could not be removed."
+                    }
+                }
+            }
+            _selectedNote.value = null
+            onDeleted()
+        }
+    }
+
+    private fun runTask(errorMessage: String, task: suspend () -> Unit) {
         if (_isWorking.value) return
         _isWorking.value = true
         _message.value = ""
         viewModelScope.launch {
             try {
-                AppDatabase.photoMutex.withLock {
-                    val note = noteDao.getNoteById(noteId)
-                    if (note != null) {
-                        noteDao.delete(note)
-                        deleteUnusedPhoto(note.imageUri)
-                    }
-                }
-                _selectedNote.value = null
-                onDeleted()
+                task()
+            } catch (exception: CancellationException) {
+                throw exception
             } catch (_: Exception) {
-                _message.value = "Could not delete this note. Please try again."
+                _message.value = errorMessage
             } finally {
                 _isWorking.value = false
             }
         }
     }
 
-    // Only delete the photo file if no other note or open draft is using it
+    // Keep photos that still belong to another note or the open form.
     private suspend fun deleteUnusedPhoto(path: String) {
-        if (path.isEmpty()) return
-        val usedPaths = noteDao.getAllPhotoPaths()
-        val draftPath = prefs.getString("draft_photo_path", "")
-        if (usedPaths.contains(path) || path == draftPath) return
+        if (path.isEmpty()) {
+            return
+        }
+        val savedPaths = noteDao.getAllPhotoPaths()
+        val draftPath = preferences.getString("draft_photo_path", "")
+        if (savedPaths.contains(path) || path == draftPath) {
+            return
+        }
 
+        // File operations run on a background thread.
         withContext(Dispatchers.IO) {
-            val file = File(path)
-            if (file.isFile) {
-                file.delete()
+            val photo = File(path)
+            if (photo.isFile) {
+                val wasDeleted = photo.delete()
+                if (!wasDeleted) {
+                    throw IllegalStateException("Could not delete photo")
+                }
             }
         }
     }
 
+    // Save the chosen theme for the next time the app opens.
     fun updateDarkMode(enabled: Boolean) {
         _darkMode.value = enabled
-        prefs.edit().putBoolean("dark_mode", enabled).apply()
+        val editor = preferences.edit()
+        editor.putBoolean("dark_mode", enabled)
+        editor.apply()
     }
 
+    // Let the settings screen request one cleanup without changing the schedule.
     fun runCleanupNow() {
-        val request = OneTimeWorkRequest.Builder(CleanupWorker::class.java).build()
-        WorkManager.getInstance(appContext).enqueueUniqueWork(
-            "manual_photo_cleanup",
-            ExistingWorkPolicy.KEEP,
-            request
-        )
+        val builder = OneTimeWorkRequest.Builder(CleanupWorker::class.java)
+        val request = builder.build()
+        val workManager = WorkManager.getInstance(appContext)
+        workManager.enqueueUniqueWork("manual_photo_cleanup", ExistingWorkPolicy.KEEP, request)
     }
 
+    // Let a screen dismiss a message after showing it.
     fun clearMessage() {
         _message.value = ""
     }
 
     override fun onCleared() {
-        prefs.unregisterOnSharedPreferenceChangeListener(prefsListener)
+        // Stop listening when Android no longer needs this ViewModel.
+        preferences.unregisterOnSharedPreferenceChangeListener(settingsListener)
         super.onCleared()
     }
 }

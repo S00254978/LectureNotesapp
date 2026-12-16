@@ -36,7 +36,7 @@ class CleanupWorker(
     private suspend fun cleanPhotos() {
         AppDatabase.photoMutex.withLock {
             val dao = AppDatabase.getDatabase(applicationContext).studyNoteDao()
-            val usedPaths = dao.getAllPhotoPaths()
+            val usedPaths = dao.getAllPhotoPaths().toSet()
 
             val prefs = applicationContext.getSharedPreferences(
                 "lecture_notes_settings",
@@ -47,23 +47,12 @@ class CleanupWorker(
             // Only delete files older than 5 minutes
             val cutoff = System.currentTimeMillis() - TimeUnit.MINUTES.toMillis(5)
             val photoDir = File(applicationContext.filesDir, "photos")
-            var deletedCount = 0
-
-            if (photoDir.exists()) {
-                val files = photoDir.listFiles()
-                if (files != null) {
-                    for (file in files) {
-                        val path = file.absolutePath
-                        val isUsed = usedPaths.contains(path) || path == draftPath
-                        val isOld = file.lastModified() in 1 until cutoff
-
-                        if (file.isFile && isOld && !isUsed) {
-                            if (file.delete()) {
-                                deletedCount++
-                            }
-                        }
-                    }
-                }
+            val deletedCount = photoDir.listFiles().orEmpty().count { file ->
+                file.isFile &&
+                    file.lastModified() in 1 until cutoff &&
+                    file.absolutePath !in usedPaths &&
+                    file.absolutePath != draftPath &&
+                    file.delete()
             }
 
             // Save cleanup stats for the settings screen

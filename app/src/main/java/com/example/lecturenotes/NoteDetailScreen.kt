@@ -1,6 +1,5 @@
 package com.example.lecturenotes
 
-import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.os.Bundle
 import android.os.Handler
@@ -54,7 +53,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import java.util.Locale
@@ -69,7 +67,6 @@ fun NoteDetailScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
-    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
 
     var ttsReady by remember { mutableStateOf(false) }
     var isSpeaking by remember { mutableStateOf(false) }
@@ -206,72 +203,30 @@ fun NoteDetailScreen(
                 }
             }
         } else {
-            if (isLandscape) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(innerPadding)
-                        .padding(16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        NoteHeader(currentNote)
-                        NotePhoto(currentNote.imageUri)
-                    }
-
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        TranscriptBox(currentNote.transcript)
-                        DetailButtons(
-                            isSpeaking = isSpeaking,
-                            isWorking = isWorking,
-                            ttsError = ttsError,
-                            viewModelMessage = viewModelMessage,
-                            onRead = { startReading(currentNote) },
-                            onStop = { stopReading() },
-                            onEdit = {
-                                stopReading()
-                                onEditNote(currentNote.id)
-                            },
-                            onDelete = { showDeleteDialog = true }
-                        )
-                    }
-                }
-            } else {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(innerPadding)
-                        .verticalScroll(rememberScrollState())
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    NoteHeader(currentNote)
-                    NotePhoto(currentNote.imageUri)
-                    TranscriptBox(currentNote.transcript)
-                    DetailButtons(
-                        isSpeaking = isSpeaking,
-                        isWorking = isWorking,
-                        ttsError = ttsError,
-                        viewModelMessage = viewModelMessage,
-                        onRead = { startReading(currentNote) },
-                        onStop = { stopReading() },
-                        onEdit = {
-                            stopReading()
-                            onEditNote(currentNote.id)
-                        },
-                        onDelete = { showDeleteDialog = true }
-                    )
-                }
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                NoteHeader(currentNote)
+                NotePhoto(currentNote.imageUri)
+                TranscriptBox(currentNote.transcript)
+                DetailButtons(
+                    isSpeaking = isSpeaking,
+                    isWorking = isWorking,
+                    ttsError = ttsError,
+                    viewModelMessage = viewModelMessage,
+                    onRead = { startReading(currentNote) },
+                    onStop = { stopReading() },
+                    onEdit = {
+                        stopReading()
+                        onEditNote(currentNote.id)
+                    },
+                    onDelete = { showDeleteDialog = true }
+                )
             }
         }
     }

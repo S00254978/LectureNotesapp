@@ -107,7 +107,7 @@ fun AppNavigation(viewModel: MainViewModel) {
     }
 }
 
-// Loads a downsampled bitmap and rotates it upright using the file's EXIF tag
+//makes the picture stay upright
 fun loadPhoto(photoPath: String, maxSize: Int): Bitmap? {
     val options = BitmapFactory.Options()
     options.inJustDecodeBounds = true
