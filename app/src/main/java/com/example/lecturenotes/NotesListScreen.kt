@@ -22,7 +22,6 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -52,14 +51,6 @@ import java.util.TimeZone
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-// Hold one day heading and all notes that belong to that day.
-private data class DayNoteGroup(
-    val dayLabel: String,
-    val notes: List<StudyNote>
-)
-
-// Show the notes grouped by day, matching the wireframe layout with search, add, and settings.
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NotesListScreen(
     viewModel: MainViewModel,
@@ -67,11 +58,13 @@ fun NotesListScreen(
     onOpenNote: (Int) -> Unit,
     onOpenSettings: () -> Unit
 ) {
-    // Collect the latest list whenever Room reports a change.
-    val notes by viewModel.notes.collectAsState(initial = emptyList())
-    val matchingNotes = findMatchingNotes(notes, viewModel.searchText)
-    val dayGroups = groupNotesByDay(matchingNotes)
-    val todayLabel = formatHeaderDate()
+    val notes by viewModel.notes.collectAsState()
+    val searchText by viewModel.searchText.collectAsState()
+    val darkMode by viewModel.darkMode.collectAsState()
+    val message by viewModel.message.collectAsState()
+    val filteredNotes = filterNotes(notes, searchText)
+    val dayGroups = groupByDay(filteredNotes)
+    val todayLabel = getTodayLabel()
 
     Scaffold(
         topBar = {
@@ -82,20 +75,14 @@ fun NotesListScreen(
                         Text("New Note")
                     }
                     IconButton(onClick = onOpenSettings) {
-                        Icon(
-                            imageVector = Icons.Default.Settings,
-                            contentDescription = "Settings"
-                        )
+                        Icon(Icons.Default.Settings, contentDescription = "Settings")
                     }
                 }
             )
         },
         floatingActionButton = {
             FloatingActionButton(onClick = onAddNote) {
-                Icon(
-                    imageVector = Icons.Default.Add,
-                    contentDescription = "Add note"
-                )
+                Icon(Icons.Default.Add, contentDescription = "Add note")
             }
         }
     ) { innerPadding ->
@@ -105,7 +92,6 @@ fun NotesListScreen(
                 .padding(innerPadding)
                 .padding(horizontal = 16.dp)
         ) {
-            // Show today's date heading with the quick theme switch, matching the wireframe.
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -127,34 +113,27 @@ fun NotesListScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Switch(
-                        checked = viewModel.darkMode,
-                        onCheckedChange = { isDark -> viewModel.updateDarkMode(isDark) }
+                        checked = darkMode,
+                        onCheckedChange = { viewModel.updateDarkMode(it) }
                     )
                 }
             }
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            // Keep the search text in the ViewModel when the screen changes.
             OutlinedTextField(
-                value = viewModel.searchText,
-                onValueChange = { newText -> viewModel.searchText = newText },
+                value = searchText,
+                onValueChange = { viewModel.updateSearchText(it) },
                 modifier = Modifier.fillMaxWidth(),
                 label = { Text("Search notes") },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Default.Search,
-                        contentDescription = null
-                    )
-                },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                 singleLine = true
             )
 
-            // Show a message from an earlier operation until the user dismisses it.
-            if (viewModel.message.isNotEmpty()) {
+            if (message.isNotEmpty()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = viewModel.message,
+                        text = message,
                         modifier = Modifier.weight(1f),
                         color = MaterialTheme.colorScheme.error
                     )
@@ -164,29 +143,23 @@ fun NotesListScreen(
                 }
             }
 
-            // Explain an empty result without showing an empty list.
-            if (matchingNotes.isEmpty()) {
-                val emptyMessage = if (notes.isEmpty()) {
-                    "No notes yet"
-                } else {
-                    "No matching notes"
-                }
+            if (filteredNotes.isEmpty()) {
+                val emptyText = if (notes.isEmpty()) "No notes yet" else "No matching notes"
                 Text(
-                    text = emptyMessage,
+                    text = emptyText,
                     modifier = Modifier.padding(top = 24.dp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             } else {
-                // Show notes grouped under centered day headings like the wireframe.
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(top = 16.dp, bottom = 96.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    for (group in dayGroups) {
-                        item(key = "header_${group.dayLabel}") {
+                    for ((dayLabel, dayNotes) in dayGroups) {
+                        item(key = "header_$dayLabel") {
                             Text(
-                                text = group.dayLabel,
+                                text = dayLabel,
                                 style = MaterialTheme.typography.titleSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center,
@@ -196,11 +169,8 @@ fun NotesListScreen(
                             )
                         }
 
-                        items(group.notes, key = { note -> note.id }) { note ->
-                            NoteListItem(
-                                note = note,
-                                onClick = { onOpenNote(note.id) }
-                            )
+                        items(dayNotes, key = { it.id }) { note ->
+                            NoteRow(note = note, onClick = { onOpenNote(note.id) })
                         }
                     }
                 }
@@ -209,93 +179,59 @@ fun NotesListScreen(
     }
 }
 
-// Find text in the title, course, or transcript without changing the saved notes.
-private fun findMatchingNotes(notes: List<StudyNote>, searchText: String): List<StudyNote> {
-    val matchingNotes = mutableListOf<StudyNote>()
+private fun filterNotes(notes: List<StudyNote>, searchText: String): List<StudyNote> {
     val search = searchText.trim()
+    val result = mutableListOf<StudyNote>()
 
     for (note in notes) {
-        val titleMatches = note.title.contains(search, ignoreCase = true)
-        val courseMatches = note.courseTag.contains(search, ignoreCase = true)
-        val transcriptMatches = note.transcript.contains(search, ignoreCase = true)
-
-        if (titleMatches || courseMatches || transcriptMatches) {
-            matchingNotes.add(note)
+        val hit = note.title.contains(search, ignoreCase = true) ||
+            note.courseTag.contains(search, ignoreCase = true) ||
+            note.transcript.contains(search, ignoreCase = true)
+        if (hit) {
+            result.add(note)
         }
     }
-
-    return matchingNotes
+    return result
 }
 
-// Group notes by their day label while keeping the newest-first order.
-private fun groupNotesByDay(notes: List<StudyNote>): List<DayNoteGroup> {
-    val groups = mutableListOf<DayNoteGroup>()
-    val labels = mutableListOf<String>()
-    val groupedNotes = mutableListOf<MutableList<StudyNote>>()
-
+private fun groupByDay(notes: List<StudyNote>): Map<String, List<StudyNote>> {
+    val days = linkedMapOf<String, MutableList<StudyNote>>()
     for (note in notes) {
-        val dayLabel = formatDayHeading(note.updatedAt)
-        val existingIndex = labels.indexOf(dayLabel)
-        if (existingIndex == -1) {
-            labels.add(dayLabel)
-            val newList = mutableListOf<StudyNote>()
-            newList.add(note)
-            groupedNotes.add(newList)
-        } else {
-            groupedNotes[existingIndex].add(note)
-        }
+        val label = getDayLabel(note.updatedAt)
+        val dayList = days.getOrPut(label) { mutableListOf() }
+        dayList.add(note)
     }
-
-    for (index in labels.indices) {
-        val group = DayNoteGroup(
-            dayLabel = labels[index],
-            notes = groupedNotes[index]
-        )
-        groups.add(group)
-    }
-
-    return groups
+    return days
 }
 
-// Format today's short date for the screen heading.
-private fun formatHeaderDate(): String {
-    val dateFormat = SimpleDateFormat("MMM d", Locale.getDefault())
-    return dateFormat.format(Date())
+private fun getTodayLabel(): String {
+    return SimpleDateFormat("MMM d", Locale.getDefault()).format(Date())
 }
 
-// Turn a stored UTC timestamp into a readable day heading like "Wednesday, Dec 16".
-private fun formatDayHeading(updatedAt: String): String {
-    val inputFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
-    inputFormat.timeZone = TimeZone.getTimeZone("UTC")
-    val parsedDate = try {
-        inputFormat.parse(updatedAt)
-    } catch (exception: Exception) {
+private fun getDayLabel(updatedAt: String): String {
+    val parser = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
+    parser.timeZone = TimeZone.getTimeZone("UTC")
+    val date = try {
+        parser.parse(updatedAt)
+    } catch (_: Exception) {
         null
     }
-    if (parsedDate == null) {
-        return "Notes"
-    }
-    val dayFormat = SimpleDateFormat("EEEE, MMM d", Locale.getDefault())
-    return dayFormat.format(parsedDate)
+    if (date == null) return "Notes"
+    return SimpleDateFormat("EEEE, MMM d", Locale.getDefault()).format(date)
 }
 
-// Show a note inside an outer frame and inner outlined card, echoing the wireframe boxes.
 @Composable
-private fun NoteListItem(note: StudyNote, onClick: () -> Unit) {
+private fun NoteRow(note: StudyNote, onClick: () -> Unit) {
     Card(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant
-        )
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
     ) {
         OutlinedCard(
             onClick = onClick,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(10.dp),
-            colors = CardDefaults.outlinedCardColors(
-                containerColor = MaterialTheme.colorScheme.surface
-            ),
+            colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface),
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
         ) {
             Row(
@@ -303,7 +239,7 @@ private fun NoteListItem(note: StudyNote, onClick: () -> Unit) {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                NoteThumbnail(note.imageUri)
+                Thumbnail(note.imageUri)
 
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -339,21 +275,18 @@ private fun NoteListItem(note: StudyNote, onClick: () -> Unit) {
     }
 }
 
-// Load the photo in the background so reading a file does not freeze the screen.
 @Composable
-private fun NoteThumbnail(photoPath: String) {
-    val bitmap by produceState<Bitmap?>(initialValue = null, key1 = photoPath) {
-        value = null
-        if (photoPath.isNotEmpty()) {
-            value = withContext(Dispatchers.IO) {
-                loadPhotoBitmap(photoPath, 256)
-            }
+private fun Thumbnail(photoPath: String) {
+    val bmp by produceState<Bitmap?>(initialValue = null, key1 = photoPath) {
+        value = if (photoPath.isNotEmpty()) {
+            withContext(Dispatchers.IO) { loadPhoto(photoPath, 256) }
+        } else {
+            null
         }
     }
 
-    // A missing or unreadable photo gets the standard image icon instead.
-    val thumbnail = bitmap
-    if (thumbnail == null) {
+    val image = bmp
+    if (image == null) {
         Icon(
             imageVector = Icons.Default.Image,
             contentDescription = null,
@@ -361,9 +294,8 @@ private fun NoteThumbnail(photoPath: String) {
             tint = MaterialTheme.colorScheme.onSurfaceVariant
         )
     } else {
-        val image = thumbnail.asImageBitmap()
         Image(
-            bitmap = image,
+            bitmap = image.asImageBitmap(),
             contentDescription = "Note photo",
             modifier = Modifier.size(56.dp),
             contentScale = ContentScale.Crop

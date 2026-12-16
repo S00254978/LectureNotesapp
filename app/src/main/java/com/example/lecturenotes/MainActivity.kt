@@ -7,15 +7,13 @@ import android.media.ExifInterface
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.ViewModelProvider
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -23,81 +21,72 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 
-// Android starts this activity when the user opens the app.
+private val LightColors = lightColorScheme(
+    primary = Color(0xFF2E7D32),
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFFC8E6C9),
+    onPrimaryContainer = Color(0xFF1B5E20),
+    secondary = Color(0xFF388E3C),
+    onSecondary = Color.White,
+    secondaryContainer = Color(0xFFDCEDC8),
+    onSecondaryContainer = Color(0xFF1B5E20)
+)
+
+private val DarkColors = darkColorScheme(
+    primary = Color(0xFF81C784),
+    onPrimary = Color(0xFF0A3810),
+    primaryContainer = Color(0xFF1B5E20),
+    onPrimaryContainer = Color(0xFFC8E6C9),
+    secondary = Color(0xFFA5D6A7),
+    onSecondary = Color(0xFF0A3810),
+    secondaryContainer = Color(0xFF2E5D32),
+    onSecondaryContainer = Color(0xFFDCEDC8)
+)
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Keep one ViewModel for all of the activity's screens.
-        val provider = ViewModelProvider(this)
-        val mainViewModel = provider[MainViewModel::class.java]
-
-        // Keep one battery-aware cleanup schedule for the app.
+        val viewModel = ViewModelProvider(this)[MainViewModel::class.java]
         CleanupWorker.scheduleCleanup(applicationContext)
 
-        // Display the navigation and the saved light or dark theme.
         setContent {
-            val colors = if (mainViewModel.darkMode) {
-                darkColorScheme()
-            } else {
-                lightColorScheme()
-            }
+            val darkMode by viewModel.darkMode.collectAsState()
+            val colors = if (darkMode) DarkColors else LightColors
             MaterialTheme(colorScheme = colors) {
-                LectureNotesNavigation(mainViewModel)
+                AppNavigation(viewModel)
             }
         }
     }
 }
 
-// Define the routes now; each screen will be connected in its own step.
 @Composable
-fun LectureNotesNavigation(mainViewModel: MainViewModel) {
+fun AppNavigation(viewModel: MainViewModel) {
     val navController = rememberNavController()
-
-    // Both note routes use a whole-number note id.
-    val noteIdArgument = navArgument("noteId") {
-        type = NavType.IntType
-    }
-    val noteIdArguments = listOf(noteIdArgument)
+    val noteIdArgs = listOf(navArgument("noteId") { type = NavType.IntType })
 
     NavHost(navController = navController, startDestination = "list") {
         composable("list") {
             NotesListScreen(
-                viewModel = mainViewModel,
+                viewModel = viewModel,
                 onAddNote = { navController.navigate("add_edit/0") },
                 onOpenNote = { noteId -> navController.navigate("detail/$noteId") },
                 onOpenSettings = { navController.navigate("settings") }
             )
         }
-        composable(
-            route = "add_edit/{noteId}",
-            arguments = noteIdArguments
-        ) { backStackEntry ->
-            val arguments = backStackEntry.arguments
-            val noteId = if (arguments != null) {
-                arguments.getInt("noteId", 0)
-            } else {
-                0
-            }
+        composable("add_edit/{noteId}", arguments = noteIdArgs) { backStackEntry ->
+            val noteId = backStackEntry.arguments?.getInt("noteId") ?: 0
             AddEditNoteScreen(
-                viewModel = mainViewModel,
+                viewModel = viewModel,
                 noteId = noteId,
                 onOpenCamera = { navController.navigate("camera") },
                 onDone = { navController.popBackStack() }
             )
         }
-        composable(
-            route = "detail/{noteId}",
-            arguments = noteIdArguments
-        ) { backStackEntry ->
-            val arguments = backStackEntry.arguments
-            val noteId = if (arguments != null) {
-                arguments.getInt("noteId", 0)
-            } else {
-                0
-            }
+        composable("detail/{noteId}", arguments = noteIdArgs) { backStackEntry ->
+            val noteId = backStackEntry.arguments?.getInt("noteId") ?: 0
             NoteDetailScreen(
-                viewModel = mainViewModel,
+                viewModel = viewModel,
                 noteId = noteId,
                 onEditNote = { id -> navController.navigate("add_edit/$id") },
                 onBack = { navController.popBackStack() }
@@ -105,29 +94,21 @@ fun LectureNotesNavigation(mainViewModel: MainViewModel) {
         }
         composable("camera") {
             CameraScreen(
-                viewModel = mainViewModel,
+                viewModel = viewModel,
                 onBack = { navController.popBackStack() }
             )
         }
         composable("settings") {
-            ScreenPending("Settings")
+            SettingsScreen(
+                viewModel = viewModel,
+                onBack = { navController.popBackStack() }
+            )
         }
     }
 }
 
-// Show a simple screen until its implementation is added in a later step.
-@Composable
-private fun ScreenPending(screenName: String) {
-    Box(
-        modifier = Modifier.fillMaxSize(),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(text = screenName)
-    }
-}
-
-// Decode a downsampled photo and rotate it upright using its EXIF orientation tag.
-fun loadPhotoBitmap(photoPath: String, maxSize: Int): Bitmap? {
+// Loads a downsampled bitmap and rotates it upright using the file's EXIF tag
+fun loadPhoto(photoPath: String, maxSize: Int): Bitmap? {
     val options = BitmapFactory.Options()
     options.inJustDecodeBounds = true
     BitmapFactory.decodeFile(photoPath, options)
@@ -138,51 +119,38 @@ fun loadPhotoBitmap(photoPath: String, maxSize: Int): Bitmap? {
 
     var sampleSize = 1
     while (options.outWidth / sampleSize > maxSize || options.outHeight / sampleSize > maxSize) {
-        sampleSize = sampleSize * 2
+        sampleSize *= 2
     }
     options.inSampleSize = sampleSize
     options.inJustDecodeBounds = false
 
-    val bitmap = BitmapFactory.decodeFile(photoPath, options) ?: return null
-    val rotationDegrees = readExifRotation(photoPath)
-    if (rotationDegrees == 0f) {
-        return bitmap
+    val bmp = BitmapFactory.decodeFile(photoPath, options) ?: return null
+    val degrees = getPhotoRotation(photoPath)
+    if (degrees == 0f) {
+        return bmp
     }
 
     val matrix = Matrix()
-    matrix.postRotate(rotationDegrees)
-    val rotatedBitmap = Bitmap.createBitmap(
-        bitmap,
-        0,
-        0,
-        bitmap.width,
-        bitmap.height,
-        matrix,
-        true
-    )
-    if (rotatedBitmap != bitmap) {
-        bitmap.recycle()
+    matrix.postRotate(degrees)
+    val rotated = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, matrix, true)
+    if (rotated != bmp) {
+        bmp.recycle()
     }
-    return rotatedBitmap
+    return rotated
 }
 
-// Read how many degrees the camera rotated the image file.
-private fun readExifRotation(photoPath: String): Float {
+private fun getPhotoRotation(photoPath: String): Float {
     val orientation = try {
-        val exif = ExifInterface(photoPath)
-        exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+        ExifInterface(photoPath).getAttributeInt(
+            ExifInterface.TAG_ORIENTATION,
+            ExifInterface.ORIENTATION_NORMAL
+        )
     } catch (_: Exception) {
         ExifInterface.ORIENTATION_NORMAL
     }
 
-    if (orientation == ExifInterface.ORIENTATION_ROTATE_90) {
-        return 90f
-    }
-    if (orientation == ExifInterface.ORIENTATION_ROTATE_180) {
-        return 180f
-    }
-    if (orientation == ExifInterface.ORIENTATION_ROTATE_270) {
-        return 270f
-    }
+    if (orientation == ExifInterface.ORIENTATION_ROTATE_90) return 90f
+    if (orientation == ExifInterface.ORIENTATION_ROTATE_180) return 180f
+    if (orientation == ExifInterface.ORIENTATION_ROTATE_270) return 270f
     return 0f
 }

@@ -32,7 +32,6 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -59,8 +58,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.io.File
 import kotlinx.coroutines.launch
 
-// Capture a photo into filesDir/photos and monitor ambient light with the light sensor.
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CameraScreen(
     viewModel: MainViewModel,
@@ -68,11 +65,9 @@ fun CameraScreen(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val coroutineScope = rememberCoroutineScope()
-    val configuration = LocalConfiguration.current
-    val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val scope = rememberCoroutineScope()
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
 
-    // Track camera permission, capture state, and light sensor readings.
     var hasPermission by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
@@ -80,16 +75,15 @@ fun CameraScreen(
         )
     }
     var cameraError by remember { mutableStateOf("") }
-    var isCapturing by remember { mutableStateOf(false) }
+    var isSaving by remember { mutableStateOf(false) }
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
     var hasLightSensor by remember { mutableStateOf(true) }
-    var luxValue by remember { mutableFloatStateOf(0f) }
+    var lux by remember { mutableFloatStateOf(0f) }
 
-    // Ask for camera permission if not already granted.
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
-    ) { isGranted ->
-        hasPermission = isGranted
+    ) { granted ->
+        hasPermission = granted
     }
 
     LaunchedEffect(Unit) {
@@ -98,7 +92,7 @@ fun CameraScreen(
         }
     }
 
-    // Register light sensor in DisposableEffect and unregister in onDispose.
+    // Monitor ambient light while on the camera screen
     DisposableEffect(context) {
         val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
         val lightSensor = sensorManager.getDefaultSensor(Sensor.TYPE_LIGHT)
@@ -110,12 +104,10 @@ fun CameraScreen(
             hasLightSensor = true
             val listener = object : SensorEventListener {
                 override fun onSensorChanged(event: SensorEvent) {
-                    luxValue = event.values[0]
+                    lux = event.values[0]
                 }
 
-                override fun onAccuracyChanged(sensor: Sensor, accuracy: Int) {
-                    // No action needed when accuracy changes.
-                }
+                override fun onAccuracyChanged(sensor: Sensor, accuracy: Int) {}
             }
             sensorManager.registerListener(listener, lightSensor, SensorManager.SENSOR_DELAY_UI)
             onDispose {
@@ -124,33 +116,32 @@ fun CameraScreen(
         }
     }
 
-    // Keep one PreviewView and bind CameraX when permission is granted.
     val previewView = remember { PreviewView(context) }
 
+    // Bind CameraX preview and photo capture when permission is granted
     DisposableEffect(hasPermission, lifecycleOwner) {
         if (!hasPermission) {
             onDispose { }
         } else {
             val mainExecutor = ContextCompat.getMainExecutor(context)
             val providerFuture = ProcessCameraProvider.getInstance(context)
-            var boundProvider: ProcessCameraProvider? = null
+            var provider: ProcessCameraProvider? = null
 
             providerFuture.addListener({
                 try {
-                    val provider = providerFuture.get()
+                    val cameraProvider = providerFuture.get()
                     val preview = Preview.Builder().build()
                     preview.surfaceProvider = previewView.surfaceProvider
 
-                    // ponytail: back camera only with default resolution and no flash toggle.
                     val capture = ImageCapture.Builder().build()
-                    provider.unbindAll()
-                    provider.bindToLifecycle(
+                    cameraProvider.unbindAll()
+                    cameraProvider.bindToLifecycle(
                         lifecycleOwner,
                         CameraSelector.DEFAULT_BACK_CAMERA,
                         preview,
                         capture
                     )
-                    boundProvider = provider
+                    provider = cameraProvider
                     imageCapture = capture
                     cameraError = ""
                 } catch (_: Exception) {
@@ -159,50 +150,47 @@ fun CameraScreen(
             }, mainExecutor)
 
             onDispose {
-                boundProvider?.unbindAll()
+                provider?.unbindAll()
                 imageCapture = null
             }
         }
     }
 
-    // Save a JPEG in filesDir/photos and store its path on the ViewModel draft.
     fun takePhoto() {
-        val capture = imageCapture
-        if (capture == null || isCapturing) {
-            return
-        }
+        val capture = imageCapture ?: return
+        if (isSaving) return
 
-        val photosDir = File(context.filesDir, "photos")
-        if (!photosDir.exists()) {
-            photosDir.mkdirs()
+        val photoDir = File(context.filesDir, "photos")
+        if (!photoDir.exists()) {
+            photoDir.mkdirs()
         }
         val display = previewView.display
         if (display != null) {
             capture.targetRotation = display.rotation
         }
-        val photoFile = File(photosDir, "note_${System.currentTimeMillis()}.jpg")
-        val outputOptions = ImageCapture.OutputFileOptions.Builder(photoFile).build()
-        val mainExecutor = ContextCompat.getMainExecutor(context)
 
-        isCapturing = true
+        val photoFile = File(photoDir, "note_${System.currentTimeMillis()}.jpg")
+        val output = ImageCapture.OutputFileOptions.Builder(photoFile).build()
+
+        isSaving = true
         cameraError = ""
         capture.takePicture(
-            outputOptions,
-            mainExecutor,
+            output,
+            ContextCompat.getMainExecutor(context),
             object : ImageCapture.OnImageSavedCallback {
-                override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
-                    coroutineScope.launch {
+                override fun onImageSaved(results: ImageCapture.OutputFileResults) {
+                    scope.launch {
                         viewModel.setDraftPhotoPath(photoFile.absolutePath)
-                        isCapturing = false
+                        isSaving = false
                         onBack()
                     }
                 }
 
-                override fun onError(exception: ImageCaptureException) {
+                override fun onError(e: ImageCaptureException) {
                     if (photoFile.exists()) {
                         photoFile.delete()
                     }
-                    isCapturing = false
+                    isSaving = false
                     cameraError = "Could not save photo. Please try again."
                 }
             }
@@ -215,17 +203,13 @@ fun CameraScreen(
                 title = { Text("Camera") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back"
-                        )
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 }
             )
         }
     ) { innerPadding ->
         if (!hasPermission) {
-            // Explain why camera permission is needed and let the user retry.
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -234,10 +218,7 @@ fun CameraScreen(
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Text(
-                    text = "Camera permission is required to take a photo.",
-                    style = MaterialTheme.typography.bodyLarge
-                )
+                Text("Camera permission is required to take a photo.")
                 Button(
                     onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) },
                     modifier = Modifier.padding(top = 12.dp)
@@ -246,7 +227,6 @@ fun CameraScreen(
                 }
             }
         } else if (isLandscape) {
-            // Landscape: Camera preview on the left, sensor status and shutter on the right.
             Row(
                 modifier = Modifier
                     .fillMaxSize()
@@ -255,7 +235,7 @@ fun CameraScreen(
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                CameraPreviewBox(
+                PreviewBox(
                     previewView = previewView,
                     modifier = Modifier
                         .weight(1f)
@@ -266,15 +246,14 @@ fun CameraScreen(
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    LightSensorBanner(hasLightSensor = hasLightSensor, luxValue = luxValue)
+                    LightWarning(hasLightSensor = hasLightSensor, lux = lux)
                     if (cameraError.isNotEmpty()) {
-                        Text(text = cameraError, color = MaterialTheme.colorScheme.error)
+                        Text(cameraError, color = MaterialTheme.colorScheme.error)
                     }
-                    ShutterButton(enabled = !isCapturing, onClick = { takePhoto() })
+                    TakePhotoButton(enabled = !isSaving, onClick = { takePhoto() })
                 }
             }
         } else {
-            // Portrait: Sensor banner at top, preview box in middle, circular shutter at bottom.
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -283,25 +262,24 @@ fun CameraScreen(
                 verticalArrangement = Arrangement.spacedBy(16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                LightSensorBanner(hasLightSensor = hasLightSensor, luxValue = luxValue)
-                CameraPreviewBox(
+                LightWarning(hasLightSensor = hasLightSensor, lux = lux)
+                PreviewBox(
                     previewView = previewView,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
                 )
                 if (cameraError.isNotEmpty()) {
-                    Text(text = cameraError, color = MaterialTheme.colorScheme.error)
+                    Text(cameraError, color = MaterialTheme.colorScheme.error)
                 }
-                ShutterButton(enabled = !isCapturing, onClick = { takePhoto() })
+                TakePhotoButton(enabled = !isSaving, onClick = { takePhoto() })
             }
         }
     }
 }
 
-// Wrap the CameraX PreviewView inside a shaded frame matching the wireframe.
 @Composable
-private fun CameraPreviewBox(previewView: PreviewView, modifier: Modifier) {
+private fun PreviewBox(previewView: PreviewView, modifier: Modifier) {
     Card(
         modifier = modifier,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
@@ -311,51 +289,37 @@ private fun CameraPreviewBox(previewView: PreviewView, modifier: Modifier) {
                 .fillMaxSize()
                 .padding(8.dp)
         ) {
-            AndroidView(
-                factory = { previewView },
-                modifier = Modifier.fillMaxSize()
-            )
+            AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
         }
     }
 }
 
-// Display ambient light lux and warn below 20 lux, or explain if no sensor exists.
 @Composable
-private fun LightSensorBanner(hasLightSensor: Boolean, luxValue: Float) {
+private fun LightWarning(hasLightSensor: Boolean, lux: Float) {
     if (!hasLightSensor) {
-        Text(
-            text = "No light sensor on this device.",
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+        Text("No light sensor on this device.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         return
     }
 
-    val roundedLux = luxValue.toInt()
-    val statusText = if (luxValue < 20f) {
-        "Light: $roundedLux lux — Low light warning (below 20 lux)"
+    val luxInt = lux.toInt()
+    if (lux < 20f) {
+        Text(
+            text = "Light: $luxInt lux — Low light warning (below 20 lux)",
+            color = MaterialTheme.colorScheme.error
+        )
     } else {
-        "Light: $roundedLux lux"
+        Text("Light: $luxInt lux")
     }
-    val textColor = if (luxValue < 20f) {
-        MaterialTheme.colorScheme.error
-    } else {
-        MaterialTheme.colorScheme.onSurface
-    }
-    Text(text = statusText, color = textColor)
 }
 
-// Circular capture button matching the camera wireframe.
 @Composable
-private fun ShutterButton(enabled: Boolean, onClick: () -> Unit) {
+private fun TakePhotoButton(enabled: Boolean, onClick: () -> Unit) {
     Button(
         onClick = onClick,
         enabled = enabled,
         shape = CircleShape,
         modifier = Modifier.size(72.dp)
     ) {
-        Icon(
-            imageVector = Icons.Default.CameraAlt,
-            contentDescription = "Take photo"
-        )
+        Icon(Icons.Default.CameraAlt, contentDescription = "Take photo")
     }
 }

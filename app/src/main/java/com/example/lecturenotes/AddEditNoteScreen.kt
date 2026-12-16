@@ -35,7 +35,6 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -50,6 +49,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -73,8 +73,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-// Let the user create a new note or edit an existing one, matching the wireframe layout.
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AddEditNoteScreen(
     viewModel: MainViewModel,
@@ -83,38 +81,41 @@ fun AddEditNoteScreen(
     onDone: () -> Unit
 ) {
     val context = LocalContext.current
-    val coroutineScope = rememberCoroutineScope()
+    val scope = rememberCoroutineScope()
 
-    // Keep speech recording state local to this screen.
+    val noteTitle by viewModel.noteTitle.collectAsState()
+    val courseTag by viewModel.courseTag.collectAsState()
+    val transcript by viewModel.transcript.collectAsState()
+    val photoPath by viewModel.photoPath.collectAsState()
+    val isWorking by viewModel.isWorking.collectAsState()
+    val viewModelMessage by viewModel.message.collectAsState()
+
     var isRecording by remember { mutableStateOf(false) }
     var elapsedSeconds by remember { mutableIntStateOf(0) }
     var speechError by remember { mutableStateOf("") }
-    var speechRecognizer by remember { mutableStateOf<SpeechRecognizer?>(null) }
+    var recognizer by remember { mutableStateOf<SpeechRecognizer?>(null) }
 
-    // Load the note once when opening this screen; keeps edits when returning from camera.
     LaunchedEffect(noteId) {
         viewModel.openForm(noteId)
     }
 
-    // Cancel cleanly if the user presses the phone's back button.
     BackHandler {
         viewModel.cancelForm(onCancelled = onDone)
     }
 
-    // Count seconds in MM:SS while speech recording is active.
     LaunchedEffect(isRecording) {
         if (isRecording) {
             elapsedSeconds = 0
             while (isRecording) {
                 delay(1000L)
-                elapsedSeconds = elapsedSeconds + 1
+                elapsedSeconds++
             }
         } else {
             elapsedSeconds = 0
         }
     }
 
-    // Listen for shakes only while recording; do nothing if the phone has no accelerometer.
+    // Detect shakes while recording so the user can mark important moments
     DisposableEffect(isRecording) {
         val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
         val accelerometer = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
@@ -122,7 +123,7 @@ fun AddEditNoteScreen(
         if (!isRecording || accelerometer == null) {
             onDispose { }
         } else {
-            var lastShakeTime = 0L
+            var lastShake = 0L
             val listener = object : SensorEventListener {
                 override fun onSensorChanged(event: SensorEvent) {
                     val x = event.values[0].toDouble()
@@ -131,135 +132,98 @@ fun AddEditNoteScreen(
                     val strength = sqrt(x * x + y * y + z * z)
                     val now = System.currentTimeMillis()
 
-                    // Wait at least 2 seconds between shake tags so one shake does not repeat.
-                    if (strength > 20.0 && now - lastShakeTime >= 2000L) {
-                        lastShakeTime = now
-                        val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
-                        val currentTime = timeFormat.format(Date())
-                        val importantTag = "[IMPORTANT - $currentTime]"
-                        viewModel.transcript = appendToTranscript(viewModel.transcript, importantTag)
+                    // Wait 2 seconds between shakes so one shake only adds one tag
+                    if (strength > 20.0 && now - lastShake >= 2000L) {
+                        lastShake = now
+                        val timeText = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+                        viewModel.appendTranscript("[IMPORTANT - $timeText]")
                         Toast.makeText(context, "Marked important!", Toast.LENGTH_SHORT).show()
                     }
                 }
 
-                override fun onAccuracyChanged(sensor: Sensor, accuracy: Int) {
-                    // Nothing needed when sensor accuracy changes.
-                }
+                override fun onAccuracyChanged(sensor: Sensor, accuracy: Int) {}
             }
 
-            sensorManager.registerListener(
-                listener,
-                accelerometer,
-                SensorManager.SENSOR_DELAY_NORMAL
-            )
-
-            // Always unregister the sensor when recording stops or the screen closes.
+            sensorManager.registerListener(listener, accelerometer, SensorManager.SENSOR_DELAY_NORMAL)
             onDispose {
                 sensorManager.unregisterListener(listener)
             }
         }
     }
 
-    // Destroy the speech recognizer when leaving this screen so resources are freed.
+    // Free SpeechRecognizer when leaving this screen
     DisposableEffect(Unit) {
         onDispose {
-            val recognizer = speechRecognizer
-            if (recognizer != null) {
-                recognizer.destroy()
-            }
-            speechRecognizer = null
+            recognizer?.destroy()
+            recognizer = null
         }
     }
 
-    // Start listening with Android's speech recognizer and handle errors as text.
-    fun startSpeechRecording() {
+    fun startSpeech() {
         speechError = ""
-        val isAvailable = SpeechRecognizer.isRecognitionAvailable(context)
-        if (!isAvailable) {
+        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
             speechError = "Speech recognition is not available on this device."
             return
         }
 
-        // Reuse one recognizer or create a new one on the main thread.
-        var recognizer = speechRecognizer
-        if (recognizer == null) {
-            recognizer = SpeechRecognizer.createSpeechRecognizer(context)
-            speechRecognizer = recognizer
+        val activeRecognizer = recognizer ?: SpeechRecognizer.createSpeechRecognizer(context).also {
+            recognizer = it
         }
 
-        val listener = createSpeechListener(
-            onResultText = { spokenText ->
-                viewModel.transcript = appendToTranscript(viewModel.transcript, spokenText)
-                isRecording = false
-            },
-            onErrorText = { errorMessage ->
-                speechError = errorMessage
-                isRecording = false
-            }
+        activeRecognizer.setRecognitionListener(
+            makeSpeechListener(
+                onResultText = { spoken ->
+                    viewModel.appendTranscript(spoken)
+                    isRecording = false
+                },
+                onErrorText = { err ->
+                    speechError = err
+                    isRecording = false
+                }
+            )
         )
-        recognizer.setRecognitionListener(listener)
 
-        // Ask Android to recognize free-form spoken words in the device language.
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-        intent.putExtra(
-            RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-            RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
-        )
+        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
         intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
 
         try {
             isRecording = true
-            recognizer.startListening(intent)
+            activeRecognizer.startListening(intent)
         } catch (_: Exception) {
             isRecording = false
             speechError = "Could not start speech recognition."
         }
     }
 
-    // Ask for microphone permission when the user taps Record without permission.
-    val micPermissionLauncher = rememberLauncherForActivityResult(
+    val micLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
-    ) { isGranted ->
-        if (isGranted) {
-            startSpeechRecording()
+    ) { granted ->
+        if (granted) {
+            startSpeech()
         } else {
             speechError = "Microphone permission is needed to record speech."
         }
     }
 
-    // Start or stop speech recording when the button is tapped.
-    fun onRecordButtonClick() {
+    fun onRecordClick() {
         if (isRecording) {
-            val recognizer = speechRecognizer
-            if (recognizer != null) {
-                recognizer.stopListening()
-            }
+            recognizer?.stopListening()
             isRecording = false
             return
         }
 
-        val permissionStatus = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.RECORD_AUDIO
-        )
-        if (permissionStatus == PackageManager.PERMISSION_GRANTED) {
-            startSpeechRecording()
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            startSpeech()
         } else {
-            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            micLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
 
-    // Choose clear labels for creating vs editing a note.
-    val screenTitle = if (noteId == 0) {
-        "Add Note"
-    } else {
-        "Edit Note"
-    }
-    val saveButtonLabel = if (noteId == 0) {
-        "Save New Note"
-    } else {
-        "Save Changes"
-    }
+    val screenTitle = if (noteId == 0) "Add Note" else "Edit Note"
+    val saveLabel = if (noteId == 0) "Save New Note" else "Save Changes"
 
     Scaffold(
         topBar = {
@@ -268,18 +232,15 @@ fun AddEditNoteScreen(
                 navigationIcon = {
                     IconButton(
                         onClick = { viewModel.cancelForm(onCancelled = onDone) },
-                        enabled = !viewModel.isWorking
+                        enabled = !isWorking
                     ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Cancel"
-                        )
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Cancel")
                     }
                 },
                 actions = {
                     TextButton(
                         onClick = { viewModel.cancelForm(onCancelled = onDone) },
-                        enabled = !viewModel.isWorking
+                        enabled = !isWorking
                     ) {
                         Text("Cancel")
                     }
@@ -287,7 +248,6 @@ fun AddEditNoteScreen(
             )
         }
     ) { innerPadding ->
-        val scrollState = rememberScrollState()
         val fieldColors = OutlinedTextFieldDefaults.colors(
             focusedContainerColor = MaterialTheme.colorScheme.surface,
             unfocusedContainerColor = MaterialTheme.colorScheme.surface
@@ -297,75 +257,61 @@ fun AddEditNoteScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .verticalScroll(scrollState)
+                .verticalScroll(rememberScrollState())
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Top recording bar, matching the wireframe's button and "click to start recording" label.
-            SpeechControlsRow(
+            RecordRow(
                 isRecording = isRecording,
                 elapsedSeconds = elapsedSeconds,
                 speechError = speechError,
-                onRecordClick = { onRecordButtonClick() }
+                onRecordClick = { onRecordClick() }
             )
 
-            // Show ViewModel errors such as a missing title.
-            if (viewModel.message.isNotEmpty()) {
-                Text(
-                    text = viewModel.message,
-                    color = MaterialTheme.colorScheme.error
-                )
+            if (viewModelMessage.isNotEmpty()) {
+                Text(viewModelMessage, color = MaterialTheme.colorScheme.error)
             }
 
-            // Large shaded note box containing the fields and photo, matching the wireframe.
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant
-                )
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    // Note title field.
                     OutlinedTextField(
-                        value = viewModel.noteTitle,
-                        onValueChange = { newTitle -> viewModel.noteTitle = newTitle },
+                        value = noteTitle,
+                        onValueChange = { viewModel.updateNoteTitle(it) },
                         modifier = Modifier.fillMaxWidth(),
                         label = { Text("Title") },
                         singleLine = true,
                         colors = fieldColors
                     )
 
-                    // Course tag field.
                     OutlinedTextField(
-                        value = viewModel.courseTag,
-                        onValueChange = { newCourse -> viewModel.courseTag = newCourse },
+                        value = courseTag,
+                        onValueChange = { viewModel.updateCourseTag(it) },
                         modifier = Modifier.fillMaxWidth(),
                         label = { Text("Course") },
                         singleLine = true,
                         colors = fieldColors
                     )
 
-                    // Transcript box inside the shaded container.
                     OutlinedTextField(
-                        value = viewModel.transcript,
-                        onValueChange = { newTranscript -> viewModel.transcript = newTranscript },
+                        value = transcript,
+                        onValueChange = { viewModel.updateTranscript(it) },
                         modifier = Modifier.fillMaxWidth(),
                         label = { Text("Transcript") },
                         minLines = 7,
                         colors = fieldColors
                     )
 
-                    // Photo preview plus Take Photo and Remove Photo buttons.
-                    PhotoFormSection(
-                        photoPath = viewModel.photoPath,
+                    PhotoPicker(
+                        photoPath = photoPath,
                         onTakePhoto = onOpenCamera,
                         onRemovePhoto = {
-                            coroutineScope.launch {
-                                viewModel.setDraftPhotoPath("")
-                            }
+                            scope.launch { viewModel.setDraftPhotoPath("") }
                         }
                     )
                 }
@@ -373,7 +319,6 @@ fun AddEditNoteScreen(
 
             Spacer(modifier = Modifier.height(4.dp))
 
-            // Save and Cancel buttons side by side at the bottom of the screen.
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -381,7 +326,7 @@ fun AddEditNoteScreen(
                 OutlinedButton(
                     onClick = { viewModel.cancelForm(onCancelled = onDone) },
                     modifier = Modifier.weight(1f),
-                    enabled = !viewModel.isWorking
+                    enabled = !isWorking
                 ) {
                     Text("Cancel")
                 }
@@ -389,18 +334,17 @@ fun AddEditNoteScreen(
                 Button(
                     onClick = { viewModel.saveNote(onSaved = onDone) },
                     modifier = Modifier.weight(1f),
-                    enabled = !viewModel.isWorking
+                    enabled = !isWorking
                 ) {
-                    Text(saveButtonLabel)
+                    Text(saveLabel)
                 }
             }
         }
     }
 }
 
-// Show the record/stop button, status prompt, MM:SS timer, and any speech error text.
 @Composable
-private fun SpeechControlsRow(
+private fun RecordRow(
     isRecording: Boolean,
     elapsedSeconds: Int,
     speechError: String,
@@ -412,39 +356,21 @@ private fun SpeechControlsRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            val buttonLabel = if (isRecording) {
-                "Stop"
-            } else {
-                "Record"
-            }
-            val buttonIcon = if (isRecording) {
-                Icons.Default.Stop
-            } else {
-                Icons.Default.Mic
-            }
+            val btnLabel = if (isRecording) "Stop" else "Record"
+            val btnIcon = if (isRecording) Icons.Default.Stop else Icons.Default.Mic
 
             FilledTonalButton(onClick = onRecordClick) {
-                Icon(
-                    imageVector = buttonIcon,
-                    contentDescription = null
-                )
-                Text(
-                    text = buttonLabel,
-                    modifier = Modifier.padding(start = 6.dp)
-                )
+                Icon(btnIcon, contentDescription = null)
+                Text(btnLabel, modifier = Modifier.padding(start = 6.dp))
             }
 
-            // Show a clear prompt before recording and the MM:SS timer while recording.
-            val formattedTime = formatTimer(elapsedSeconds)
+            val timerText = formatTimer(elapsedSeconds)
             val statusText = if (isRecording) {
-                "Recording • $formattedTime"
+                "Recording • $timerText"
             } else {
-                "Click to start recording ($formattedTime)"
+                "Click to start recording ($timerText)"
             }
-            Text(
-                text = statusText,
-                style = MaterialTheme.typography.bodyMedium
-            )
+            Text(statusText, style = MaterialTheme.typography.bodyMedium)
         }
 
         if (speechError.isNotEmpty()) {
@@ -457,29 +383,25 @@ private fun SpeechControlsRow(
     }
 }
 
-// Show the current note photo (if any) and buttons to take or remove it.
 @Composable
-private fun PhotoFormSection(
+private fun PhotoPicker(
     photoPath: String,
     onTakePhoto: () -> Unit,
     onRemovePhoto: () -> Unit
 ) {
-    // Load the photo off the main thread so the UI stays smooth.
-    val bitmap by produceState<Bitmap?>(initialValue = null, key1 = photoPath) {
-        value = null
-        if (photoPath.isNotEmpty()) {
-            value = withContext(Dispatchers.IO) {
-                loadPhotoBitmap(photoPath, 1024)
-            }
+    val bmp by produceState<Bitmap?>(initialValue = null, key1 = photoPath) {
+        value = if (photoPath.isNotEmpty()) {
+            withContext(Dispatchers.IO) { loadPhoto(photoPath, 1024) }
+        } else {
+            null
         }
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        val loadedBitmap = bitmap
-        if (loadedBitmap != null) {
-            val image = loadedBitmap.asImageBitmap()
+        val image = bmp
+        if (image != null) {
             Image(
-                bitmap = image,
+                bitmap = image.asImageBitmap(),
                 contentDescription = "Note photo",
                 modifier = Modifier
                     .fillMaxWidth()
@@ -492,23 +414,13 @@ private fun PhotoFormSection(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            val cameraButtonLabel = if (photoPath.isEmpty()) {
-                "Take Photo"
-            } else {
-                "Retake Photo"
-            }
-            OutlinedButton(
-                onClick = onTakePhoto,
-                modifier = Modifier.weight(1f)
-            ) {
-                Text(cameraButtonLabel)
+            val btnText = if (photoPath.isEmpty()) "Take Photo" else "Retake Photo"
+            OutlinedButton(onClick = onTakePhoto, modifier = Modifier.weight(1f)) {
+                Text(btnText)
             }
 
             if (photoPath.isNotEmpty()) {
-                OutlinedButton(
-                    onClick = onRemovePhoto,
-                    modifier = Modifier.weight(1f)
-                ) {
+                OutlinedButton(onClick = onRemovePhoto, modifier = Modifier.weight(1f)) {
                     Text("Remove Photo")
                 }
             }
@@ -516,99 +428,55 @@ private fun PhotoFormSection(
     }
 }
 
-// Add new spoken words or shake tags cleanly onto the end of the transcript.
-private fun appendToTranscript(currentText: String, newText: String): String {
-    val cleanNewText = newText.trim()
-    if (cleanNewText.isEmpty()) {
-        return currentText
-    }
-    if (currentText.isBlank()) {
-        return cleanNewText
-    }
-    return "$currentText\n$cleanNewText"
+private fun addToTranscript(current: String, newText: String): String {
+    val clean = newText.trim()
+    if (clean.isEmpty()) return current
+    if (current.isBlank()) return clean
+    return "$current\n$clean"
 }
 
-// Convert a number of seconds into MM:SS format, such as 01:05.
 private fun formatTimer(totalSeconds: Int): String {
-    val minutes = totalSeconds / 60
-    val seconds = totalSeconds % 60
-    return String.format(Locale.getDefault(), "%02d:%02d", minutes, seconds)
+    val mins = totalSeconds / 60
+    val secs = totalSeconds % 60
+    return String.format(Locale.getDefault(), "%02d:%02d", mins, secs)
 }
 
-// Build a listener that reports spoken text or plain-English error messages.
-private fun createSpeechListener(
+private fun makeSpeechListener(
     onResultText: (String) -> Unit,
     onErrorText: (String) -> Unit
 ): RecognitionListener {
     return object : RecognitionListener {
-        override fun onReadyForSpeech(params: Bundle?) {
-            // Ready for the user to speak.
-        }
-
-        override fun onBeginningOfSpeech() {
-            // The user started speaking.
-        }
-
-        override fun onRmsChanged(rmsdB: Float) {
-            // Sound volume changed.
-        }
-
-        override fun onBufferReceived(buffer: ByteArray?) {
-            // Raw audio chunk received.
-        }
-
-        override fun onEndOfSpeech() {
-            // The user finished speaking; results or an error will follow next.
-        }
+        override fun onReadyForSpeech(params: Bundle?) {}
+        override fun onBeginningOfSpeech() {}
+        override fun onRmsChanged(rmsdB: Float) {}
+        override fun onBufferReceived(buffer: ByteArray?) {}
+        override fun onEndOfSpeech() {}
+        override fun onPartialResults(partialResults: Bundle?) {}
+        override fun onEvent(eventType: Int, params: Bundle?) {}
 
         override fun onError(error: Int) {
-            val message = speechErrorMessage(error)
-            onErrorText(message)
+            onErrorText(getSpeechError(error))
         }
 
         override fun onResults(results: Bundle?) {
-            if (results == null) {
-                onErrorText("No speech result received.")
-                return
-            }
-            val matches = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-            if (matches == null || matches.isEmpty()) {
+            val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+            if (matches.isNullOrEmpty()) {
                 onErrorText("Could not understand any speech.")
                 return
             }
-            val bestMatch = matches[0]
-            onResultText(bestMatch)
-        }
-
-        override fun onPartialResults(partialResults: Bundle?) {
-            // Partial results are not needed here.
-        }
-
-        override fun onEvent(eventType: Int, params: Bundle?) {
-            // Extra events are not needed here.
+            onResultText(matches[0])
         }
     }
 }
 
-// Turn Android's numeric speech error codes into clear messages for the user.
-private fun speechErrorMessage(errorCode: Int): String {
-    if (errorCode == SpeechRecognizer.ERROR_AUDIO) {
-        return "Audio recording error."
-    }
-    if (errorCode == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
-        return "Microphone permission is missing."
-    }
-    if (errorCode == SpeechRecognizer.ERROR_NETWORK || errorCode == SpeechRecognizer.ERROR_NETWORK_TIMEOUT) {
+private fun getSpeechError(code: Int): String {
+    if (code == SpeechRecognizer.ERROR_AUDIO) return "Audio recording error."
+    if (code == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) return "Microphone permission is missing."
+    if (code == SpeechRecognizer.ERROR_NETWORK || code == SpeechRecognizer.ERROR_NETWORK_TIMEOUT) {
         return "Network error during speech recognition."
     }
-    if (errorCode == SpeechRecognizer.ERROR_NO_MATCH) {
-        return "No speech matched. Please try again."
-    }
-    if (errorCode == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
-        return "Speech recognizer is busy. Try again."
-    }
-    if (errorCode == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
-        return "No speech heard."
-    }
-    return "Speech recognition error (code $errorCode)."
+    if (code == SpeechRecognizer.ERROR_NO_MATCH) return "No speech matched. Please try again."
+    if (code == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) return "Speech recognizer is busy. Try again."
+    if (code == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) return "No speech heard."
+    return "Speech recognition error (code $code)."
 }

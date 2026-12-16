@@ -8,121 +8,89 @@ import androidx.work.PeriodicWorkRequest
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import java.io.File
-import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-// WorkManager creates this worker when it is time to clean up old photos.
+// Background worker that deletes old unused photos from filesDir/photos
 class CleanupWorker(
     context: Context,
-    workerParameters: WorkerParameters
-) : CoroutineWorker(context, workerParameters) {
+    params: WorkerParameters
+) : CoroutineWorker(context, params) {
 
-    // Run file work away from the main thread and retry if something fails.
     override suspend fun doWork(): Result {
-        try {
-            return withContext(Dispatchers.IO) {
+        return try {
+            withContext(Dispatchers.IO) {
                 cleanPhotos()
             }
-        } catch (exception: CancellationException) {
-            // Let WorkManager stop the worker when it needs to.
-            throw exception
-        } catch (exception: Exception) {
-            // A later attempt can handle temporary database or file errors.
-            return Result.retry()
+            Result.success()
+        } catch (_: Exception) {
+            Result.retry()
         }
     }
 
-    // Keep saved and draft photo paths unchanged while files are checked.
-    private suspend fun cleanPhotos(): Result {
-        return AppDatabase.photoMutex.withLock {
-            // Find every photo path that belongs to a saved note.
-            val database = AppDatabase.getDatabase(applicationContext)
-            val noteDao = database.studyNoteDao()
-            val savedPhotoPaths = noteDao.getAllPhotoPaths()
+    private suspend fun cleanPhotos() {
+        AppDatabase.photoMutex.withLock {
+            val dao = AppDatabase.getDatabase(applicationContext).studyNoteDao()
+            val usedPaths = dao.getAllPhotoPaths()
 
-            // The ViewModel will store the current unsaved photo path here.
-            val preferences = applicationContext.getSharedPreferences(
+            val prefs = applicationContext.getSharedPreferences(
                 "lecture_notes_settings",
                 Context.MODE_PRIVATE
             )
-            val draftPhotoPath = preferences.getString("draft_photo_path", "")
+            val draftPath = prefs.getString("draft_photo_path", "")
 
-            // Only photos older than five minutes can be deleted.
-            val currentTime = System.currentTimeMillis()
-            val fiveMinutes = TimeUnit.MINUTES.toMillis(5)
-            val oldestAllowedTime = currentTime - fiveMinutes
-            val photoDirectory = File(applicationContext.filesDir, "photos")
+            // Only delete files older than 5 minutes
+            val cutoff = System.currentTimeMillis() - TimeUnit.MINUTES.toMillis(5)
+            val photoDir = File(applicationContext.filesDir, "photos")
             var deletedCount = 0
 
-            // A missing directory simply means there are no photos to clean.
-            if (photoDirectory.exists()) {
-                val photos = photoDirectory.listFiles()
-                if (photos == null) {
-                    throw IOException("Could not read the photos directory")
-                }
+            if (photoDir.exists()) {
+                val files = photoDir.listFiles()
+                if (files != null) {
+                    for (file in files) {
+                        val path = file.absolutePath
+                        val isUsed = usedPaths.contains(path) || path == draftPath
+                        val isOld = file.lastModified() in 1 until cutoff
 
-                // Check each file against both saved notes and the unsaved draft.
-                for (photo in photos) {
-                    val photoPath = photo.absolutePath
-                    val modifiedTime = photo.lastModified()
-                    val isSavedPhoto = savedPhotoPaths.contains(photoPath)
-                    val isDraftPhoto = photoPath == draftPhotoPath
-
-                    if (photo.isFile && modifiedTime > 0 && modifiedTime < oldestAllowedTime) {
-                        if (!isSavedPhoto && !isDraftPhoto) {
-                            val wasDeleted = photo.delete()
-                            if (!wasDeleted) {
-                                throw IOException("Could not delete an unused photo")
+                        if (file.isFile && isOld && !isUsed) {
+                            if (file.delete()) {
+                                deletedCount++
                             }
-                            deletedCount = deletedCount + 1
                         }
                     }
                 }
             }
 
-            // Save the time and number of deleted files for the settings screen.
-            val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
-            val cleanupDate = dateFormat.format(Date())
-            val editor = preferences.edit()
-            editor.putString("last_cleanup_date", cleanupDate)
-            editor.putInt("last_cleanup_count", deletedCount)
-            val wasSaved = editor.commit()
-            if (!wasSaved) {
-                throw IOException("Could not save the cleanup result")
-            }
-
-            // WorkManager can now mark this run as complete.
-            Result.success()
+            // Save cleanup stats for the settings screen
+            val nowText = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
+            prefs.edit()
+                .putString("last_cleanup_date", nowText)
+                .putInt("last_cleanup_count", deletedCount)
+                .commit()
         }
     }
 
     companion object {
-        // The activity will call this once to keep periodic cleanup scheduled.
+        // Schedule automatic cleanup once every 24 hours when battery is not low
         fun scheduleCleanup(context: Context) {
-            // Let Android wait until the battery is not low.
-            val constraintsBuilder = Constraints.Builder()
-            constraintsBuilder.setRequiresBatteryNotLow(true)
-            val constraints = constraintsBuilder.build()
+            val constraints = Constraints.Builder()
+                .setRequiresBatteryNotLow(true)
+                .build()
 
-            // Ask WorkManager to run the worker roughly every 24 hours.
-            val requestBuilder = PeriodicWorkRequest.Builder(
+            val request = PeriodicWorkRequest.Builder(
                 CleanupWorker::class.java,
                 24,
                 TimeUnit.HOURS
             )
-            requestBuilder.setConstraints(constraints)
-            val request = requestBuilder.build()
+                .setConstraints(constraints)
+                .build()
 
-            // Keep the existing schedule if one has already been created.
-            val workManager = WorkManager.getInstance(context.applicationContext)
-            workManager.enqueueUniquePeriodicWork(
+            WorkManager.getInstance(context.applicationContext).enqueueUniquePeriodicWork(
                 "photo_cleanup",
                 ExistingPeriodicWorkPolicy.KEEP,
                 request
