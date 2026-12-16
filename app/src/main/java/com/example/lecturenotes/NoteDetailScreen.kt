@@ -2,7 +2,6 @@ package com.example.lecturenotes
 
 import android.content.res.Configuration
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -340,7 +339,7 @@ private fun NotePhotoCard(photoPath: String) {
     val bitmap by produceState<Bitmap?>(initialValue = null, key1 = photoPath) {
         value = null
         value = withContext(Dispatchers.IO) {
-            loadDetailBitmap(photoPath)
+            loadPhotoBitmap(photoPath, 1280)
         }
     }
 
@@ -512,23 +511,4 @@ private fun buildSpokenText(note: StudyNote): String {
         return note.title
     }
     return "${note.title}. ${note.transcript}"
-}
-
-// Decode a scaled-down photo so large camera images fit safely in memory.
-private fun loadDetailBitmap(photoPath: String): Bitmap? {
-    val options = BitmapFactory.Options()
-    options.inJustDecodeBounds = true
-    BitmapFactory.decodeFile(photoPath, options)
-
-    if (options.outWidth <= 0 || options.outHeight <= 0) {
-        return null
-    }
-
-    var sampleSize = 1
-    while (options.outWidth / sampleSize > 1280 || options.outHeight / sampleSize > 1280) {
-        sampleSize = sampleSize * 2
-    }
-    options.inSampleSize = sampleSize
-    options.inJustDecodeBounds = false
-    return BitmapFactory.decodeFile(photoPath, options)
 }

@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -470,7 +469,7 @@ private fun PhotoFormSection(
         value = null
         if (photoPath.isNotEmpty()) {
             value = withContext(Dispatchers.IO) {
-                loadPreviewBitmap(photoPath)
+                loadPhotoBitmap(photoPath, 1024)
             }
         }
     }
@@ -612,23 +611,4 @@ private fun speechErrorMessage(errorCode: Int): String {
         return "No speech heard."
     }
     return "Speech recognition error (code $errorCode)."
-}
-
-// Decode a scaled-down photo so large camera images do not use too much memory.
-private fun loadPreviewBitmap(photoPath: String): Bitmap? {
-    val options = BitmapFactory.Options()
-    options.inJustDecodeBounds = true
-    BitmapFactory.decodeFile(photoPath, options)
-
-    if (options.outWidth <= 0 || options.outHeight <= 0) {
-        return null
-    }
-
-    var sampleSize = 1
-    while (options.outWidth / sampleSize > 1024 || options.outHeight / sampleSize > 1024) {
-        sampleSize = sampleSize * 2
-    }
-    options.inSampleSize = sampleSize
-    options.inJustDecodeBounds = false
-    return BitmapFactory.decodeFile(photoPath, options)
 }

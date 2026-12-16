@@ -1,5 +1,9 @@
 package com.example.lecturenotes
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -100,7 +104,10 @@ fun LectureNotesNavigation(mainViewModel: MainViewModel) {
             )
         }
         composable("camera") {
-            ScreenPending("Camera")
+            CameraScreen(
+                viewModel = mainViewModel,
+                onBack = { navController.popBackStack() }
+            )
         }
         composable("settings") {
             ScreenPending("Settings")
@@ -117,4 +124,65 @@ private fun ScreenPending(screenName: String) {
     ) {
         Text(text = screenName)
     }
+}
+
+// Decode a downsampled photo and rotate it upright using its EXIF orientation tag.
+fun loadPhotoBitmap(photoPath: String, maxSize: Int): Bitmap? {
+    val options = BitmapFactory.Options()
+    options.inJustDecodeBounds = true
+    BitmapFactory.decodeFile(photoPath, options)
+
+    if (options.outWidth <= 0 || options.outHeight <= 0) {
+        return null
+    }
+
+    var sampleSize = 1
+    while (options.outWidth / sampleSize > maxSize || options.outHeight / sampleSize > maxSize) {
+        sampleSize = sampleSize * 2
+    }
+    options.inSampleSize = sampleSize
+    options.inJustDecodeBounds = false
+
+    val bitmap = BitmapFactory.decodeFile(photoPath, options) ?: return null
+    val rotationDegrees = readExifRotation(photoPath)
+    if (rotationDegrees == 0f) {
+        return bitmap
+    }
+
+    val matrix = Matrix()
+    matrix.postRotate(rotationDegrees)
+    val rotatedBitmap = Bitmap.createBitmap(
+        bitmap,
+        0,
+        0,
+        bitmap.width,
+        bitmap.height,
+        matrix,
+        true
+    )
+    if (rotatedBitmap != bitmap) {
+        bitmap.recycle()
+    }
+    return rotatedBitmap
+}
+
+// Read how many degrees the camera rotated the image file.
+private fun readExifRotation(photoPath: String): Float {
+    val orientation = try {
+        val exif = ExifInterface(photoPath)
+        exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+    } catch (_: Exception) {
+        ExifInterface.ORIENTATION_NORMAL
+    }
+
+    if (orientation == ExifInterface.ORIENTATION_ROTATE_90) {
+        return 90f
+    }
+    if (orientation == ExifInterface.ORIENTATION_ROTATE_180) {
+        return 180f
+    }
+    if (orientation == ExifInterface.ORIENTATION_ROTATE_270) {
+        return 270f
+    }
+    return 0f
 }

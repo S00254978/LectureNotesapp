@@ -1,7 +1,6 @@
 package com.example.lecturenotes
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
@@ -347,7 +346,7 @@ private fun NoteThumbnail(photoPath: String) {
         value = null
         if (photoPath.isNotEmpty()) {
             value = withContext(Dispatchers.IO) {
-                loadThumbnail(photoPath)
+                loadPhotoBitmap(photoPath, 256)
             }
         }
     }
@@ -370,24 +369,4 @@ private fun NoteThumbnail(photoPath: String) {
             contentScale = ContentScale.Crop
         )
     }
-}
-
-// Decode a smaller copy so a large camera photo uses less memory in the list.
-private fun loadThumbnail(photoPath: String): Bitmap? {
-    val options = BitmapFactory.Options()
-    options.inJustDecodeBounds = true
-    BitmapFactory.decodeFile(photoPath, options)
-
-    if (options.outWidth <= 0 || options.outHeight <= 0) {
-        return null
-    }
-
-    // Double the sample size until both dimensions are reasonably small.
-    var sampleSize = 1
-    while (options.outWidth / sampleSize > 256 || options.outHeight / sampleSize > 256) {
-        sampleSize = sampleSize * 2
-    }
-    options.inSampleSize = sampleSize
-    options.inJustDecodeBounds = false
-    return BitmapFactory.decodeFile(photoPath, options)
 }
