@@ -68,14 +68,36 @@ fun LectureNotesNavigation(mainViewModel: MainViewModel) {
         composable(
             route = "add_edit/{noteId}",
             arguments = noteIdArguments
-        ) {
-            ScreenPending("Add or edit note")
+        ) { backStackEntry ->
+            val arguments = backStackEntry.arguments
+            val noteId = if (arguments != null) {
+                arguments.getInt("noteId", 0)
+            } else {
+                0
+            }
+            AddEditNoteScreen(
+                viewModel = mainViewModel,
+                noteId = noteId,
+                onOpenCamera = { navController.navigate("camera") },
+                onDone = { navController.popBackStack() }
+            )
         }
         composable(
             route = "detail/{noteId}",
             arguments = noteIdArguments
-        ) {
-            ScreenPending("Note detail")
+        ) { backStackEntry ->
+            val arguments = backStackEntry.arguments
+            val noteId = if (arguments != null) {
+                arguments.getInt("noteId", 0)
+            } else {
+                0
+            }
+            NoteDetailScreen(
+                viewModel = mainViewModel,
+                noteId = noteId,
+                onEditNote = { id -> navController.navigate("add_edit/$id") },
+                onBack = { navController.popBackStack() }
+            )
         }
         composable("camera") {
             ScreenPending("Camera")
