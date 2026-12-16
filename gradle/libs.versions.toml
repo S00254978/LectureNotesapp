@@ -1,9 +1,9 @@
 # Version numbers live in one place
 [versions]
 # API 37.1 needs Android Gradle plugin 9.3.1 or newer
-agp = "9.3.3"
+agp = "9.5.3"
 kotlin = "2.2.20"
-ksp = "2.2.20-2.0.4"
+ksp = "2.3.15"
 composeBom = "2026.11.01"
 navigation = "2.10.2"
 room = "2.8.5"

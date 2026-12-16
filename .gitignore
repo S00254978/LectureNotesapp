@@ -1,0 +1,9 @@
+# Gradle and Android Studio create these files on each computer.
+/.gradle/
+/.idea/
+/local.properties
+*.iml
+
+# Build output and Java heap dumps can be recreated.
+**/build/
+*.hprof
