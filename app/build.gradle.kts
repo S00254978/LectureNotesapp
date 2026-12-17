@@ -6,7 +6,8 @@ plugins {
 }
 
 android {
-    // Package name, must match the folder names of the Kotlin files
+     
+     // Package name, must match the folder names of the Kotlin files
     namespace = "com.example.lecturenotes"
 
     // Build against Android API 37, minor version 1
