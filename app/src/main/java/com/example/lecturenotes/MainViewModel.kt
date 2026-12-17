@@ -37,7 +37,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         Context.MODE_PRIVATE
     )
 
-    // Room updates this list when notes change.
     val notes: StateFlow<List<StudyNote>> = noteDao.getAllNotes().stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
@@ -165,7 +164,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        // Make one note from the current form values.
         val dateFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
         dateFormat.timeZone = TimeZone.getTimeZone("UTC")
         val updatedAt = dateFormat.format(Date())
@@ -204,7 +202,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // Load a note for the detail screen.
     fun loadNote(noteId: Int) {
         _selectedNote.value = null
         _message.value = ""
@@ -298,13 +295,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         workManager.enqueueUniqueWork("manual_photo_cleanup", ExistingWorkPolicy.KEEP, request)
     }
 
-    // Let a screen dismiss a message after showing it.
     fun clearMessage() {
         _message.value = ""
     }
 
     override fun onCleared() {
-        // Stop listening when Android no longer needs this ViewModel.
         preferences.unregisterOnSharedPreferenceChangeListener(settingsListener)
         super.onCleared()
     }

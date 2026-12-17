@@ -42,7 +42,6 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-// Show the notes and give the user access to search, adding, and settings.
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NotesListScreen(
@@ -51,13 +50,11 @@ fun NotesListScreen(
     onOpenNote: (Int) -> Unit,
     onOpenSettings: () -> Unit
 ) {
-    // Collect the latest list whenever Room reports a change.
     val notes by viewModel.notes.collectAsState()
     val searchText by viewModel.searchText.collectAsState()
     val message by viewModel.message.collectAsState()
     val matchingNotes = findMatchingNotes(notes, searchText)
 
-    // Scaffold places the title bar and add button in familiar Android positions.
     Scaffold(
         topBar = {
             TopAppBar(
@@ -102,7 +99,6 @@ fun NotesListScreen(
                 singleLine = true
             )
 
-            // Show a message from an earlier operation until the user dismisses it.
             if (message.isNotEmpty()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
@@ -116,7 +112,6 @@ fun NotesListScreen(
                 }
             }
 
-            // Explain an empty result without showing an empty list.
             if (matchingNotes.isEmpty()) {
                 val emptyMessage = if (notes.isEmpty()) {
                     "No notes yet"
@@ -129,7 +124,6 @@ fun NotesListScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             } else {
-                // LazyColumn only displays rows that are near the screen.
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(top = 16.dp, bottom = 96.dp),
@@ -147,7 +141,6 @@ fun NotesListScreen(
     }
 }
 
-// Find text in the title, course, or transcript without changing the saved notes.
 private fun findMatchingNotes(notes: List<StudyNote>, searchText: String): List<StudyNote> {
     val search = searchText.trim()
     return notes.filter {
@@ -157,7 +150,6 @@ private fun findMatchingNotes(notes: List<StudyNote>, searchText: String): List<
     }
 }
 
-// Show a note's photo and a short summary in a tappable row.
 @Composable
 private fun NoteListItem(note: StudyNote, onClick: () -> Unit) {
     Card(
